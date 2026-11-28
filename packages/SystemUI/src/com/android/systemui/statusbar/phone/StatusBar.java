@@ -81,6 +81,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.media.AudioAttributes;
+import android.media.MediaMetadata;
+import android.media.session.PlaybackState;
 import android.metrics.LogMaker;
 import android.net.Uri;
 import android.os.AsyncTask;
@@ -102,6 +104,7 @@ import android.provider.Settings;
 import android.service.dreams.DreamService;
 import android.service.dreams.IDreamManager;
 import android.service.notification.StatusBarNotification;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.EventLog;
 import android.util.Log;
@@ -123,6 +126,9 @@ import android.view.WindowManagerGlobal;
 import android.view.accessibility.AccessibilityManager;
 import android.view.animation.AccelerateInterpolator;
 import android.widget.DateTimeView;
+import android.graphics.Bitmap;
+import android.widget.ImageView;
+import com.android.systemui.ImageUtilities;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.colorextraction.ColorExtractor;
@@ -198,6 +204,7 @@ import com.android.systemui.statusbar.ScrimView;
 import com.android.systemui.statusbar.StatusBarState;
 import com.android.systemui.statusbar.SysuiStatusBarStateController;
 import com.android.systemui.statusbar.VibratorHelper;
+import com.android.systemui.ambientmusic.AmbientIndicationContainer;
 import com.android.systemui.statusbar.VisualizerView;
 import com.android.systemui.statusbar.notification.ActivityLaunchAnimator;
 import com.android.systemui.statusbar.notification.BypassHeadsUpNotifier;
@@ -415,6 +422,8 @@ public class StatusBar extends SystemUI implements DemoMode,
 
     // expanded notifications
     protected NotificationPanelView mNotificationPanel; // the sliding/resizing panel within the notification window
+    protected ImageView mQSBlurImage;
+    protected int mBlurRadius = 25;
 
     // settings
     private QSPanel mQSPanel;
@@ -883,6 +892,7 @@ public class StatusBar extends SystemUI implements DemoMode,
         // TODO: Deal with the ugliness that comes from having some of the statusbar broken out
         // into fragments, but the rest here, it leaves some awkward lifecycle and whatnot.
         mNotificationPanel = mStatusBarWindow.findViewById(R.id.notification_panel);
+        mQSBlurImage = mStatusBarWindow.findViewById(R.id.qs_blur);
         mStackScroller = mStatusBarWindow.findViewById(R.id.notification_stack_scroller);
         mZenController.addCallback(this);
         NotificationListContainer notifListContainer = (NotificationListContainer) mStackScroller;
@@ -979,6 +989,15 @@ public class StatusBar extends SystemUI implements DemoMode,
 
         mAmbientIndicationContainer = mStatusBarWindow.findViewById(
                 R.id.ambient_indication_container);
+        if (mAmbientIndicationContainer instanceof AmbientIndicationContainer) {
+            ((AmbientIndicationContainer) mAmbientIndicationContainer).initializeView(this);
+            mMediaManager.addCallback(new NotificationMediaManager.MediaListener() {
+                @Override
+                public void onMetadataOrStateChanged(MediaMetadata metadata, @PlaybackState.State int state) {
+                    updateAmbientMusicIndication(metadata, state);
+                }
+            });
+        }
 
         // TODO: Find better place for this callback.
         if (mBatteryController != null) {
@@ -2956,6 +2975,23 @@ public class StatusBar extends SystemUI implements DemoMode,
 
         mViewHierarchyManager.updateRowStates();
         mScreenPinningRequest.onConfigurationChanged();
+
+        if (mQSBlurImage != null && mQSBlurImage.getVisibility() == View.VISIBLE && isQSBlurEnabled()) {
+            if (mNotificationPanel != null) {
+                mNotificationPanel.setPanelAlpha(0, false);
+            }
+            mHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    applyBlur();
+                    if (mNotificationPanel != null) {
+                        mNotificationPanel.setPanelAlphaFast(255, true);
+                    }
+                }
+            }, Math.max(390, Math.round(455f * Settings.Global.getFloat(
+                    mContext.getContentResolver(),
+                    Settings.Global.TRANSITION_ANIMATION_SCALE, 1.0f))));
+        }
     }
 
     @Override
@@ -3759,6 +3795,9 @@ public class StatusBar extends SystemUI implements DemoMode,
 
         updateQsExpansionEnabled();
         mKeyguardViewMediator.setDozing(mDozing);
+        if (mAmbientIndicationContainer instanceof AmbientIndicationContainer) {
+            ((AmbientIndicationContainer) mAmbientIndicationContainer).setDozing(mDozing);
+        }
 
         mEntryManager.updateNotifications();
         updateDozingState();
@@ -4691,6 +4730,83 @@ public class StatusBar extends SystemUI implements DemoMode,
                 mViewHierarchyManager.updateRowStates();
             }
         }
+    }
+
+    private boolean isQSBlurEnabled() {
+        return Settings.System.getIntForUser(mContext.getContentResolver(),
+                "qs_blur", 1, UserHandle.USER_CURRENT) != 0;
+    }
+
+    private int getQSBlurRadius() {
+        int radius = Settings.System.getIntForUser(mContext.getContentResolver(),
+                "qs_blur_radius", 25, UserHandle.USER_CURRENT);
+        return Math.max(0, Math.min(25, radius));
+    }
+
+    public void applyBlur() {
+        if (mQSBlurImage == null) return;
+        if (!isQSBlurEnabled()) {
+            mQSBlurImage.setImageDrawable(null);
+            return;
+        }
+        mBlurRadius = getQSBlurRadius();
+        if (mBlurRadius == 0) {
+            mQSBlurImage.setImageDrawable(null);
+            return;
+        }
+        Bitmap blurred = ImageUtilities.captureAndBlur(mContext, (float) mBlurRadius);
+        if (blurred != null) {
+            mQSBlurImage.setImageBitmap(blurred);
+        } else {
+            // Protected layer (FLAG_SECURE / DRM): clear image to prevent crash/stale buffer
+            mQSBlurImage.setImageDrawable(null);
+        }
+    }
+
+    public void updateBlurVisibility() {
+        if (mQSBlurImage == null || mNotificationPanel == null) {
+            return;
+        }
+        float fraction = mNotificationPanel.getExpandedFraction();
+        boolean isKeyguard = (mState == StatusBarState.KEYGUARD);
+
+        if (fraction > 0.0f && !isKeyguard && isQSBlurEnabled()) {
+            if (mQSBlurImage.getVisibility() != View.VISIBLE) {
+                applyBlur();
+                mQSBlurImage.setVisibility(View.VISIBLE);
+            }
+            mQSBlurImage.setAlpha(Math.min(1.0f, fraction));
+        } else {
+            if (mQSBlurImage.getVisibility() != View.GONE) {
+                mQSBlurImage.setVisibility(View.GONE);
+                mQSBlurImage.setImageDrawable(null);
+            }
+        }
+    }
+
+    private void updateAmbientMusicIndication(MediaMetadata metadata, int state) {
+        if (!(mAmbientIndicationContainer instanceof AmbientIndicationContainer)) {
+            return;
+        }
+        AmbientIndicationContainer container = (AmbientIndicationContainer) mAmbientIndicationContainer;
+        String nowPlaying = mMediaManager != null ? mMediaManager.getNowPlayingTrack() : null;
+        if (!TextUtils.isEmpty(nowPlaying)) {
+            container.setIndication(nowPlaying);
+            return;
+        }
+        if (metadata != null && NotificationMediaManager.isPlayingState(state)) {
+            CharSequence title = metadata.getText(MediaMetadata.METADATA_KEY_TITLE);
+            CharSequence artist = metadata.getText(MediaMetadata.METADATA_KEY_ARTIST);
+            if (!TextUtils.isEmpty(title)) {
+                if (!TextUtils.isEmpty(artist)) {
+                    container.setIndication(title + " • " + artist);
+                } else {
+                    container.setIndication(title);
+                }
+                return;
+            }
+        }
+        container.setIndication(null);
     }
 
     public void executeActionDismissingKeyguard(Runnable action, boolean afterKeyguardGone) {
