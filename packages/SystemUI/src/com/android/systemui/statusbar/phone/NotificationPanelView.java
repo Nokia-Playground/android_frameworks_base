@@ -407,6 +407,13 @@ public class NotificationPanelView extends PanelView implements
             .setDuration(200)
             .setAnimationFinishListener(mAnimatorListenerAdapter)
             .setCustomInterpolator(PANEL_ALPHA.getProperty(), Interpolators.ALPHA_IN);
+    private final AnimationProperties PANEL_ALPHA_OUT_FAST_PROPERTIES = new AnimationProperties()
+            .setDuration(100)
+            .setCustomInterpolator(PANEL_ALPHA.getProperty(), Interpolators.ALPHA_OUT);
+    private final AnimationProperties PANEL_ALPHA_IN_FAST_PROPERTIES = new AnimationProperties()
+            .setDuration(100)
+            .setAnimationFinishListener(mAnimatorListenerAdapter)
+            .setCustomInterpolator(PANEL_ALPHA.getProperty(), Interpolators.ALPHA_IN);
     private final NotificationEntryManager mEntryManager =
             Dependency.get(NotificationEntryManager.class);
 
@@ -885,6 +892,9 @@ public class NotificationPanelView extends PanelView implements
             PropertyAnimator.setProperty(mKeyguardStatusView, AnimatableProperty.Y,
                     mClockPositionResult.clockY, CLOCK_ANIMATION_PROPERTIES, animateClock);
             updateNotificationTranslucency();
+        if (mStatusBar != null) {
+            mStatusBar.updateBlurVisibility();
+        }
             updateClock();
             stackScrollerPadding = mClockPositionResult.stackScrollerPaddingExpanded;
         }
@@ -2202,6 +2212,9 @@ public class NotificationPanelView extends PanelView implements
         updateExpandedHeight(expandedHeight);
         updateHeader();
         updateNotificationTranslucency();
+        if (mStatusBar != null) {
+            mStatusBar.updateBlurVisibility();
+        }
         updatePanelExpanded();
         updateGestureExclusionRect();
         if (DEBUG) {
@@ -2510,6 +2523,9 @@ public class NotificationPanelView extends PanelView implements
             mAffordanceHelper.animateHideLeftRightIcon();
         }
         mNotificationStackScroller.onPanelTrackingStarted();
+        if (mStatusBar != null) {
+            mStatusBar.updateBlurVisibility();
+        }
     }
 
     @Override
@@ -2521,6 +2537,9 @@ public class NotificationPanelView extends PanelView implements
                     0.0f, true /* onTop */, true /* animate */);
         }
         mNotificationStackScroller.onPanelTrackingStopped();
+        if (mStatusBar != null) {
+            mStatusBar.updateBlurVisibility();
+        }
         if (expand && (mBarState == StatusBarState.KEYGUARD
                 || mBarState == StatusBarState.SHADE_LOCKED)) {
             if (!mHintAnimationRunning) {
@@ -2943,6 +2962,16 @@ public class NotificationPanelView extends PanelView implements
         return false;
     }
 
+    public boolean setPanelAlphaFast(int alpha, boolean animate) {
+        if (mPanelAlpha != alpha) {
+            mPanelAlpha = alpha;
+            PropertyAnimator.setProperty(this, PANEL_ALPHA, alpha,
+                    alpha == 255 ? PANEL_ALPHA_IN_FAST_PROPERTIES : PANEL_ALPHA_OUT_FAST_PROPERTIES, animate);
+            return true;
+        }
+        return false;
+    }
+
     public void setPanelAlphaInternal(float alpha) {
         mCurrentPanelAlpha = (int) alpha;
         mAlphaPaint.setARGB(mCurrentPanelAlpha, 255, 255, 255);
@@ -2989,6 +3018,9 @@ public class NotificationPanelView extends PanelView implements
         if (inPinnedMode) {
             mHeadsUpExistenceChangedRunnable.run();
             updateNotificationTranslucency();
+        if (mStatusBar != null) {
+            mStatusBar.updateBlurVisibility();
+        }
         } else {
             setHeadsUpAnimatingAway(true);
             mNotificationStackScroller.runAfterAnimationFinished(
